@@ -18,6 +18,15 @@ export function FreeTimeList({
   onToggleEnabled,
   onEditPoint,
 }: FreeTimeListProps) {
+  // Fixed-time points left with no hours stay visible (and editable) here
+  const noHourPoints = points.filter(
+    (p) =>
+      !p.isFreeTime &&
+      p.hours.length === 0 &&
+      isAreaSelected(p.area, selectedAreas) &&
+      (editMode || p.enabled)
+  );
+
   const freePoints = points.filter(
     (p) =>
       p.isFreeTime &&
@@ -30,11 +39,80 @@ export function FreeTimeList({
     items: freePoints.filter((p) => p.area === area),
   })).filter((g) => g.items.length > 0);
 
+  const noHoursSection = noHourPoints.length > 0 && (
+    <section className="rounded-xl border border-amber-500/50 bg-[#11151E] overflow-hidden">
+      <div className="px-3.5 py-2 border-b border-amber-500/30 bg-amber-950/20">
+        <h3 className="text-xs font-bold text-amber-200">
+          Horário fixo sem horas definidas ({noHourPoints.length})
+        </h3>
+        <p className="mt-0.5 text-[11px] text-amber-200/80">
+          Estes pontos não entram em nenhuma coleta. Use “Editar grade” para
+          marcar os horários ou voltar para horário livre.
+        </p>
+      </div>
+      <div className="divide-y divide-slate-800/70">
+        {noHourPoints.map((point) => (
+          <div
+            key={point.id}
+            className={
+              'px-3.5 py-2.5 flex items-start justify-between gap-2 ' +
+              (!point.enabled ? 'opacity-50' : '')
+            }
+          >
+            <div className="min-w-0 flex-1">
+              <div className="flex flex-wrap items-baseline gap-x-2">
+                <span className="font-mono text-sm font-bold text-slate-100 tabular-nums">
+                  {point.code}
+                </span>
+                <span className="font-mono text-xs text-slate-400">
+                  {point.oldCode}
+                </span>
+                <span className="font-mono text-xs text-violet-400">
+                  {point.area}
+                </span>
+              </div>
+              <p className="mt-0.5 text-sm text-slate-200 leading-snug">
+                {point.material}
+              </p>
+            </div>
+            {editMode && (
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => onToggleEnabled(point.id)}
+                  className={
+                    'min-h-[30px] px-2 text-xs font-medium rounded border cursor-pointer whitespace-nowrap ' +
+                    (point.enabled
+                      ? 'bg-violet-600/20 border-violet-500/60 text-violet-200'
+                      : 'bg-slate-900 border-slate-700 text-slate-400')
+                  }
+                >
+                  {point.enabled ? 'Ativo' : 'Inativo'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onEditPoint(point)}
+                  aria-label={'Editar ' + point.code}
+                  className="min-h-[30px] min-w-[30px] flex items-center justify-center rounded border border-slate-700 bg-slate-900 text-slate-300 hover:border-violet-400 hover:text-white cursor-pointer"
+                >
+                  <Pencil className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            )}
+          </div>
+        ))}
+      </div>
+    </section>
+  );
+
   if (grouped.length === 0) {
     return (
+    <>
       <div className="rounded-xl border border-slate-800 bg-[#11151E] p-4 text-sm text-slate-400">
         Nenhum ponto de horário livre para o filtro selecionado.
       </div>
+      {noHoursSection}
+    </>
     );
   }
 
@@ -117,6 +195,7 @@ export function FreeTimeList({
           </section>
         ))}
       </div>
+      {noHoursSection}
     </div>
   );
 }

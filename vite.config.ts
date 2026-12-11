@@ -6,6 +6,8 @@ import {defineConfig} from 'vite';
 
 export default defineConfig(() => {
   return {
+    // GitHub Pages project site: https://gilsonbolivar-maker.github.io/Tempo-da-coleta/
+    base: '/Tempo-da-coleta/',
     plugins: [
       react(),
       tailwindcss(),

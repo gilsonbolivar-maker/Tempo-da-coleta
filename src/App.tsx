@@ -46,6 +46,30 @@ import {
 const STORAGE_POINTS_KEY = 'ura_relogio_points_v1';
 const STORAGE_AREAS_KEY = 'ura_relogio_areas_v1';
 const STORAGE_SETTINGS_KEY = 'ura_relogio_settings_v1';
+const STORAGE_CONFIRMED_KEY = 'ura_relogio_confirmed_slots_v1';
+
+/** Confirmed/expired slot keys (YYYY-MM-DD-HH), kept in localStorage so a reload does not re-trigger them. */
+function loadConfirmedSlots(): string[] {
+  try {
+    const raw = localStorage.getItem(STORAGE_CONFIRMED_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (Array.isArray(parsed)) {
+      return parsed.filter((k): k is string => typeof k === 'string');
+    }
+  } catch {
+    // Ignore corrupted storage
+  }
+  return [];
+}
+
+/** Drops slot keys from days before yesterday (Bahia date given as YYYY-MM-DD). */
+function pruneConfirmedSlots(slots: string[], todayKey: string): string[] {
+  const [y, m, d] = todayKey.split('-').map(Number);
+  const yesterday = new Date(Date.UTC(y, m - 1, d - 1));
+  const minDay = yesterday.toISOString().slice(0, 10);
+  return slots.filter((k) => k.slice(0, 10) >= minDay);
+}
 
 function loadStoredPoints(): CollectionPoint[] {
   try {
@@ -106,7 +130,21 @@ export default function App() {
   const [activeAlert, setActiveAlert] = useState<ActiveAlertState | null>(null);
 
   const lastPreAlertSlotRef = useRef<string | null>(null);
-  const confirmedSlotRef = useRef<string | null>(null);
+  const confirmedSlotsRef = useRef<string[]>(loadConfirmedSlots());
+
+  const markSlotConfirmed = useCallback((slotKey: string, todayKey: string) => {
+    if (confirmedSlotsRef.current.includes(slotKey)) return;
+    const next = pruneConfirmedSlots(
+      [...confirmedSlotsRef.current, slotKey],
+      todayKey
+    );
+    confirmedSlotsRef.current = next;
+    try {
+      localStorage.setItem(STORAGE_CONFIRMED_KEY, JSON.stringify(next));
+    } catch {
+      // Ignore quota errors
+    }
+  }, []);
   const simTimerRef = useRef<number | null>(null);
   const repeatBeepTimerRef = useRef<number | null>(null);
 
@@ -180,22 +218,25 @@ export default function App() {
     if (activeAlert?.isSimulation) return;
 
     const currentSlotKey = buildSlotKey(bahiaTime, 0, bahiaTime.hour);
+    const todayKey = currentSlotKey.slice(0, 10);
 
     // 1. Check auto-expiration of an active collecting alert
     if (activeAlert?.phase === 'collecting') {
       if (nowMs >= activeAlert.expiresAtMs) {
-        confirmedSlotRef.current = activeAlert.slotKey;
+        markSlotConfirmed(activeAlert.slotKey, todayKey);
         setActiveAlert(null);
         stopSpeech();
       }
       return;
     }
 
-    // 2. Check exact hour trigger (minute === 0, within first 5s, not yet confirmed)
+    // 2. Collection window: from HH:00:00 until the configured auto-stop
+    // duration. Opening, reloading or waking the tab late in the window
+    // still triggers the alert, unless this slot was already confirmed.
+    const elapsedInHourSeconds = bahiaTime.minute * 60 + bahiaTime.second;
     if (
-      bahiaTime.minute === 0 &&
-      bahiaTime.second <= 5 &&
-      confirmedSlotRef.current !== currentSlotKey
+      elapsedInHourSeconds < settings.alertDurationMinutes * 60 &&
+      !confirmedSlotsRef.current.includes(currentSlotKey)
     ) {
       const duePoints = getPointsForHour(
         points,
@@ -207,14 +248,19 @@ export default function App() {
 
       if (duePoints.length > 0) {
         const areas = extractUniqueAreas(duePoints);
+        // Keep the auto-stop tied to the top of the hour, not to when the page opened
+        const msSinceHourStart = elapsedInHourSeconds * 1000;
         setActiveAlert({
           phase: 'collecting',
           isSimulation: false,
           targetHour: bahiaTime.hour,
           areas,
           points: duePoints,
-          startedAtMs: nowMs,
-          expiresAtMs: nowMs + settings.alertDurationMinutes * 60 * 1000,
+          startedAtMs: nowMs - msSinceHourStart,
+          expiresAtMs:
+            nowMs -
+            msSinceHourStart +
+            settings.alertDurationMinutes * 60 * 1000,
           slotKey: currentSlotKey,
         });
         playCollectionBeeps(settings.volume, settings.muted);
@@ -268,6 +314,7 @@ export default function App() {
     activeAlert,
     settings.alertDurationMinutes,
     settings.preAlertMinutes,
+    markSlotConfirmed,
     settings.volume,
     settings.muted,
     settings.voiceEnabled,
@@ -310,11 +357,12 @@ export default function App() {
       simTimerRef.current = null;
     }
     if (activeAlert && !activeAlert.isSimulation) {
-      confirmedSlotRef.current = activeAlert.slotKey;
+      const t = getBahiaTimeParts(new Date());
+      markSlotConfirmed(activeAlert.slotKey, buildSlotKey(t, 0, t.hour).slice(0, 10));
     }
     setActiveAlert(null);
     stopSpeech();
-  }, [activeAlert]);
+  }, [activeAlert, markSlotConfirmed]);
 
   const triggerSimulatedCollecting = useCallback(
     (
@@ -475,7 +523,12 @@ export default function App() {
     setSelectedAreas([]);
     setSettings(DEFAULT_SETTINGS);
     setEditMode(false);
-    confirmedSlotRef.current = null;
+    confirmedSlotsRef.current = [];
+    try {
+      localStorage.removeItem(STORAGE_CONFIRMED_KEY);
+    } catch {
+      // Ignore storage errors
+    }
     lastPreAlertSlotRef.current = null;
     setActiveAlert(null);
     stopSpeech();

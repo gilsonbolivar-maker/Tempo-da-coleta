@@ -37,7 +37,20 @@ export function PointEditorModal({
     );
   };
 
+  // Switching to fixed time with no hours selected: suggest the 8/8h cycle
+  const handleToggleFreeTime = () => {
+    setIsFreeTime((prev) => {
+      if (prev && hours.length === 0) {
+        setHours([0, 8, 16]);
+      }
+      return !prev;
+    });
+  };
+
+  const missingHours = !isFreeTime && hours.length === 0;
+
   const handleSave = () => {
+    if (missingHours) return;
     onSave({
       ...point,
       enabled,
@@ -95,7 +108,7 @@ export function PointEditorModal({
 
             <button
               type="button"
-              onClick={() => setIsFreeTime((v) => !v)}
+              onClick={handleToggleFreeTime}
               className={`min-h-[40px] px-3 py-2 rounded-lg border text-xs font-semibold transition-colors cursor-pointer ${
                 isFreeTime
                   ? 'border-violet-500 bg-violet-600/20 text-violet-100'
@@ -157,6 +170,15 @@ export function PointEditorModal({
                     );
                   })}
                 </div>
+                {missingHours && (
+                  <p
+                    role="alert"
+                    className="mt-2 rounded-md border border-amber-500/50 bg-amber-950/30 px-2.5 py-1.5 text-[11px] text-amber-200"
+                  >
+                    Marque pelo menos um horário. Um ponto de horário fixo sem
+                    horas não aparece em nenhuma coleta.
+                  </p>
+                )}
               </div>
 
               <div>
@@ -220,7 +242,8 @@ export function PointEditorModal({
           <button
             type="button"
             onClick={handleSave}
-            className="min-h-[38px] px-4 py-1.5 rounded-lg bg-violet-600 hover:bg-violet-500 text-xs font-semibold text-white cursor-pointer"
+            disabled={missingHours}
+            className="min-h-[38px] px-4 py-1.5 rounded-lg bg-violet-600 hover:bg-violet-500 disabled:opacity-40 disabled:cursor-not-allowed text-xs font-semibold text-white cursor-pointer"
           >
             Salvar alterações
           </button>
