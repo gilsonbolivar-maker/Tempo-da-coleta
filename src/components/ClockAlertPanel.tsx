@@ -4,7 +4,7 @@ import {
   BahiaTimeParts,
   NextCollectionInfo,
 } from '../types/collection';
-import { formatCountdown, formatHourLabel } from '../utils/time';
+import { formatCountdown, formatTimeLabel } from '../utils/time';
 
 interface ClockAlertPanelProps {
   time: BahiaTimeParts;
@@ -80,7 +80,7 @@ export function ClockAlertPanel({
             <AlertTriangle className="w-6 h-6 text-violet-200 shrink-0 mt-0.5" />
             <div className="min-w-0">
               <div className="text-lg sm:text-2xl font-bold tracking-tight text-white leading-tight">
-                HORA DA COLETA — {formatHourLabel(activeAlert.targetHour)}
+                HORA DA COLETA — {formatTimeLabel(activeAlert.targetTime)}
               </div>
               <div className="mt-1 text-sm text-violet-100 font-medium">
                 Áreas:{' '}
@@ -130,7 +130,7 @@ export function ClockAlertPanel({
             <span className="text-sm text-slate-200">
               Coleta das{' '}
               <strong className="font-mono text-white">
-                {formatHourLabel(activeAlert.targetHour)}
+                {formatTimeLabel(activeAlert.targetTime)}
               </strong>{' '}
               em
             </span>
@@ -180,7 +180,7 @@ export function ClockAlertPanel({
             </span>
             <span className="text-xs font-mono text-slate-400">
               {isNextDay ? 'Amanhã / próximo dia · ' : 'Hoje · '}
-              {formatHourLabel(nextCollection.targetHour)}
+              {formatTimeLabel(nextCollection.targetTime)}
             </span>
           </div>
 

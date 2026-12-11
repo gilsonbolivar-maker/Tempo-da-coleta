@@ -17,8 +17,15 @@ export function dateKeyOf(time: BahiaTimeParts, daysAhead = 0): string {
   );
 }
 
-export function slotEntryKey(hour: number, pointId: string): string {
-  return hour + '|' + pointId;
+/** "HH:MM|pointId" (old logs used "<hour>|pointId", migrated on load). */
+export function slotEntryKey(slotTime: string, pointId: string): string {
+  return slotTime + '|' + pointId;
+}
+
+function migrateEntryKey(key: string): string {
+  const m = key.match(/^(\d{1,2})\|(.+)$/);
+  if (m) return m[1].padStart(2, '0') + ':00|' + m[2];
+  return key;
 }
 
 export function freeEntryKey(pointId: string): string {
@@ -52,7 +59,7 @@ export function loadDoneLog(): DoneLog {
         if (entries && typeof entries === 'object' && !Array.isArray(entries)) {
           const clean: Record<string, string> = {};
           for (const [k, v] of Object.entries(entries as Record<string, unknown>)) {
-            if (typeof v === 'string') clean[k] = v;
+            if (typeof v === 'string') clean[migrateEntryKey(k)] = v;
           }
           out[day] = clean;
         }

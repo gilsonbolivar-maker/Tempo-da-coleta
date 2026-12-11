@@ -67,13 +67,34 @@ export function pad2(n: number): string {
   return String(n).padStart(2, '0');
 }
 
-export function formatHourLabel(hour: number): string {
-  return `${pad2(hour)}:00`;
+/** "04:30" -> "04:30" (kept for call sites) */
+export function formatTimeLabel(t: string): string {
+  return t;
 }
 
-export function formatShortHour(hour: number): string {
-  return `${pad2(hour)}h`;
+/** "04:00" -> "04h", "04:30" -> "04h30" */
+export function formatShortTime(t: string): string {
+  const [h, m] = t.split(':');
+  return m === '00' ? `${h}h` : `${h}h${m}`;
 }
+
+export function timeToMinutes(t: string): number {
+  const [h, m] = t.split(':').map(Number);
+  return h * 60 + m;
+}
+
+export function isValidTime(t: unknown): t is string {
+  return typeof t === 'string' && /^([01]\d|2[0-3]):[0-5]\d$/.test(t);
+}
+
+export function sortTimes(times: string[]): string[] {
+  return Array.from(new Set(times)).sort();
+}
+
+export function hourToTime(h: number): string {
+  return `${pad2(h)}:00`;
+}
+
 
 export function formatCountdown(totalSeconds: number): string {
   const safe = Math.max(0, Math.floor(totalSeconds));
@@ -94,24 +115,9 @@ export function isAreaSelected(
   return selectedAreas.length === 0 || selectedAreas.includes(area);
 }
 
-export function isPointScheduledAt(
-  point: CollectionPoint,
-  hour: number,
-  weekday: number,
-  selectedAreas: AreaId[]
-): boolean {
-  if (!point.enabled || point.isFreeTime) return false;
-  if (!isAreaSelected(point.area, selectedAreas)) return false;
-  if (!point.hours.includes(hour)) return false;
-  if (point.weekdays && point.weekdays.length > 0) {
-    return point.weekdays.includes(weekday);
-  }
-  return true;
-}
-
-export function getPointsForHour(
+export function getPointsForTime(
   points: CollectionPoint[],
-  hour: number,
+  slotTime: string,
   weekday: number,
   selectedAreas: AreaId[],
   includeDisabled = false
@@ -120,7 +126,7 @@ export function getPointsForHour(
     if (p.isFreeTime) return false;
     if (!includeDisabled && !p.enabled) return false;
     if (!isAreaSelected(p.area, selectedAreas)) return false;
-    if (!p.hours.includes(hour)) return false;
+    if (!p.times.includes(slotTime)) return false;
     if (p.weekdays && p.weekdays.length > 0 && !p.weekdays.includes(weekday)) {
       return false;
     }
@@ -128,21 +134,52 @@ export function getPointsForHour(
   });
 }
 
-export function extractUniqueAreas(points: CollectionPoint[]): AreaId[] {
-  const present = new Set(points.map((p) => p.area));
-  return AREA_LIST.filter((a) => present.has(a));
+/** All distinct scheduled "HH:MM" values (optionally only enabled points). */
+export function collectSlotTimes(
+  points: CollectionPoint[],
+  selectedAreas: AreaId[],
+  includeDisabled = false
+): string[] {
+  const set = new Set<string>();
+  for (const p of points) {
+    if (p.isFreeTime) continue;
+    if (!includeDisabled && !p.enabled) continue;
+    if (!isAreaSelected(p.area, selectedAreas)) continue;
+    for (const t of p.times) set.add(t);
+  }
+  return Array.from(set).sort();
 }
 
+export function extractUniqueAreas(points: CollectionPoint[]): AreaId[] {
+  const present = new Set(points.map((p) => p.area));
+  const known = AREA_LIST.filter((a) => present.has(a));
+  const custom = Array.from(present)
+    .filter((a) => !AREA_LIST.includes(a))
+    .sort();
+  return [...known, ...custom];
+}
+
+export function dateKeyWithOffset(time: BahiaTimeParts, daysAhead: number): string {
+  const d = new Date(Date.UTC(time.year, time.month - 1, time.day + daysAhead));
+  return `${d.getUTCFullYear()}-${pad2(d.getUTCMonth() + 1)}-${pad2(d.getUTCDate())}`;
+}
+
+/** "YYYY-MM-DD-HH:MM" */
 export function buildSlotKey(
   time: BahiaTimeParts,
   daysAhead: number,
-  targetHour: number
+  targetTime: string
 ): string {
-  const d = new Date(Date.UTC(time.year, time.month - 1, time.day + daysAhead));
-  const y = d.getUTCFullYear();
-  const m = pad2(d.getUTCMonth() + 1);
-  const day = pad2(d.getUTCDate());
-  return `${y}-${m}-${day}-${pad2(targetHour)}`;
+  return `${dateKeyWithOffset(time, daysAhead)}-${targetTime}`;
+}
+
+/** Accepts old keys "YYYY-MM-DD-HH" saved before HH:MM support. */
+export function isSlotConfirmed(confirmed: string[], slotKey: string): boolean {
+  if (confirmed.includes(slotKey)) return true;
+  if (slotKey.endsWith(':00')) {
+    return confirmed.includes(slotKey.slice(0, -3));
+  }
+  return false;
 }
 
 export function findNextCollection(
@@ -150,38 +187,72 @@ export function findNextCollection(
   points: CollectionPoint[],
   selectedAreas: AreaId[]
 ): NextCollectionInfo | null {
-  // Scan from 1 hour ahead up to 7 days (168 hours)
-  for (let offsetHours = 1; offsetHours <= 168; offsetHours++) {
-    const totalHours = time.hour + offsetHours;
-    const daysAhead = Math.floor(totalHours / 24);
-    const candidateHour = totalHours % 24;
-    const candidateWeekday = (time.weekday + daysAhead) % 7;
-
-    const slotPoints = getPointsForHour(
-      points,
-      candidateHour,
-      candidateWeekday,
-      selectedAreas,
-      false
-    );
-
-    if (slotPoints.length > 0) {
-      const remainingSeconds =
-        offsetHours * 3600 - (time.minute * 60 + time.second);
-
+  const nowSec = time.hour * 3600 + time.minute * 60 + time.second;
+  const slotTimes = collectSlotTimes(points, selectedAreas, false);
+  // Scan today (slots strictly after now) and the next 7 days
+  for (let daysAhead = 0; daysAhead <= 7; daysAhead++) {
+    const weekday = (time.weekday + daysAhead) % 7;
+    for (const slotTime of slotTimes) {
+      const slotSec = timeToMinutes(slotTime) * 60;
+      if (daysAhead === 0 && slotSec <= nowSec) continue;
+      const slotPoints = getPointsForTime(points, slotTime, weekday, selectedAreas, false);
+      if (slotPoints.length === 0) continue;
       return {
-        targetHour: candidateHour,
+        targetTime: slotTime,
         daysAhead,
-        targetWeekday: candidateWeekday,
-        remainingSeconds: Math.max(0, remainingSeconds),
+        targetWeekday: weekday,
+        remainingSeconds: Math.max(0, daysAhead * 86400 + slotSec - nowSec),
         points: slotPoints,
         areas: extractUniqueAreas(slotPoints),
-        slotKey: buildSlotKey(time, daysAhead, candidateHour),
+        slotKey: buildSlotKey(time, daysAhead, slotTime),
       };
     }
   }
-
   return null;
+}
+
+export interface DueSlot {
+  slotTime: string;
+  daysAhead: number; // 0 = today, -1 = yesterday (window crossing midnight)
+  slotKey: string;
+  points: CollectionPoint[];
+  /** Seconds elapsed since the slot started */
+  elapsedSeconds: number;
+}
+
+/**
+ * Latest slot whose alert window [start, start + duration) contains now.
+ * Looks at today and yesterday (for windows that cross midnight).
+ */
+export function findDueSlot(
+  time: BahiaTimeParts,
+  points: CollectionPoint[],
+  selectedAreas: AreaId[],
+  durationMinutes: number
+): DueSlot | null {
+  const nowSec = time.hour * 3600 + time.minute * 60 + time.second;
+  const windowSec = durationMinutes * 60;
+  const slotTimes = collectSlotTimes(points, selectedAreas, false);
+  let best: DueSlot | null = null;
+  for (const daysAhead of [-1, 0]) {
+    const weekday = (time.weekday + daysAhead + 7) % 7;
+    for (const slotTime of slotTimes) {
+      const elapsed = nowSec - daysAhead * 86400 - timeToMinutes(slotTime) * 60;
+      if (elapsed < 0 || elapsed >= windowSec) continue;
+      const slotPoints = getPointsForTime(points, slotTime, weekday, selectedAreas, false);
+      if (slotPoints.length === 0) continue;
+      if (!best || elapsed < best.elapsedSeconds) {
+        best = {
+          slotTime,
+          daysAhead,
+          slotKey: buildSlotKey(time, daysAhead, slotTime),
+          points: slotPoints,
+          elapsedSeconds: elapsed,
+        };
+      }
+    }
+  }
+  return best;
 }
 
 export function formatWeekdaysLabel(weekdays?: number[]): string {

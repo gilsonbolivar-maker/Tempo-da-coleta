@@ -95,10 +95,19 @@ function formatAreasSpeech(areas: AreaId[]): string {
   return `${spoken.slice(0, -1).join(', ')} e ${spoken[spoken.length - 1]}`;
 }
 
-function formatHourSpeech(hour: number): string {
-  if (hour === 0) return 'da meia-noite';
-  if (hour === 1) return 'da 1 hora';
-  return `das ${hour} horas`;
+function formatTimeSpeech(time: string): string {
+  const [hStr, mStr] = time.split(':');
+  const hour = Number(hStr);
+  const minute = Number(mStr ?? '0');
+  let base: string;
+  if (hour === 0) base = minute > 0 ? 'das 0 horas' : 'da meia-noite';
+  else if (hour === 1) base = 'da 1 hora';
+  else base = `das ${hour} horas`;
+  if (minute > 0) {
+    if (hour === 0) base = 'da meia-noite';
+    return `${base} e ${minute} ${minute === 1 ? 'minuto' : 'minutos'}`;
+  }
+  return base;
 }
 
 export function stopSpeech(): void {
@@ -117,7 +126,7 @@ export function stopSpeech(): void {
 
 /** Speaks Portuguese announcement via Web Speech API */
 export function announceCollection(
-  hour: number,
+  hour: string,
   areas: AreaId[],
   volume: number,
   muted: boolean,
@@ -129,7 +138,7 @@ export function announceCollection(
 
   stopSpeech();
 
-  const text = `Atenção, hora da coleta ${formatHourSpeech(hour)}: ${formatAreasSpeech(areas)}.`;
+  const text = `Atenção, hora da coleta ${formatTimeSpeech(hour)}: ${formatAreasSpeech(areas)}.`;
 
   const speak = () => {
     try {

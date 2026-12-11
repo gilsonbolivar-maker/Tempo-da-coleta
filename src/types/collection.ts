@@ -1,11 +1,5 @@
-export type AreaId =
-  | 'AA-140'
-  | 'AA-160'
-  | 'AA-170'
-  | 'AA-220'
-  | 'AA-320'
-  | 'AA-330'
-  | 'AA-410/420';
+/** Area code, e.g. 'AA-160'. Custom areas typed by the user are allowed. */
+export type AreaId = string;
 
 export interface CollectionPoint {
   id: string;
@@ -13,8 +7,8 @@ export interface CollectionPoint {
   oldCode: string;
   area: AreaId;
   material: string;
-  /** Scheduled hours of the day (0-23) */
-  hours: number[];
+  /** Scheduled times of the day as "HH:MM" (e.g. "04:00", "04:30"), sorted */
+  times: string[];
   /** Optional weekday restriction (0=Dom, 1=Seg, 2=Ter, 3=Qua, 4=Qui, 5=Sex, 6=Sáb). Undefined/empty = every day */
   weekdays?: number[];
   /** Collected on demand / reagent prep instead of fixed hourly clock */
@@ -56,7 +50,8 @@ export interface BahiaTimeParts {
 }
 
 export interface NextCollectionInfo {
-  targetHour: number;
+  /** "HH:MM" of the slot */
+  targetTime: string;
   daysAhead: number;
   targetWeekday: number;
   remainingSeconds: number;
@@ -69,13 +64,14 @@ export interface ActiveAlertState {
   phase: AlertPhase;
   isSimulation: boolean;
   /** HH:00 hour being collected or alerted */
-  targetHour: number;
+  /** "HH:MM" of the slot */
+  targetTime: string;
   areas: AreaId[];
   points: CollectionPoint[];
   /** Epoch ms when the collecting alert started */
   startedAtMs: number;
   /** Epoch ms when the collecting alert auto-expires */
   expiresAtMs: number;
-  /** Slot key like YYYY-MM-DD-HH to avoid re-triggering after confirm */
+  /** Slot key like YYYY-MM-DD-HH:MM to avoid re-triggering after confirm */
   slotKey: string;
 }

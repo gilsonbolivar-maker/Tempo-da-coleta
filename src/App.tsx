@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Bell,
   Download,
+  Plus,
   Pencil,
   SlidersHorizontal,
   Volume2,
@@ -14,7 +15,7 @@ import { FreeTimeList } from './components/FreeTimeList';
 import { PointEditorModal } from './components/PointEditorModal';
 import { PointsList } from './components/PointsList';
 import { SettingsModal } from './components/SettingsModal';
-import { Timeline24h } from './components/Timeline24h';
+import { ShiftViewMode, Timeline24h } from './components/Timeline24h';
 import {
   AREA_LIST,
   DEFAULT_POINTS,
@@ -37,13 +38,17 @@ import {
 } from './utils/audio';
 import {
   buildSlotKey,
+  dateKeyWithOffset,
   extractUniqueAreas,
+  findDueSlot,
   findNextCollection,
-  formatHourLabel,
+  formatTimeLabel,
   getBahiaTimeParts,
-  getPointsForHour,
+  getPointsForTime,
   isAreaSelected,
+  isSlotConfirmed,
 } from './utils/time';
+import { newPointId, normalizePoints } from './utils/schedule';
 import { usePwaInstall } from './hooks/usePwaInstall';
 import {
   DoneLog,
@@ -90,7 +95,9 @@ function loadStoredPoints(): CollectionPoint[] {
     if (!raw) return DEFAULT_POINTS;
     const parsed = JSON.parse(raw);
     if (Array.isArray(parsed) && parsed.length > 0) {
-      return parsed;
+      // Accepts old saved points with hours: number[] and converts to times: "HH:MM"
+      const normalized = normalizePoints(parsed);
+      if (normalized.length > 0) return normalized;
     }
   } catch {
     // Fallback to default
@@ -104,7 +111,7 @@ function loadStoredAreas(): AreaId[] {
     if (!raw) return [];
     const parsed = JSON.parse(raw);
     if (Array.isArray(parsed)) {
-      return parsed.filter((a): a is AreaId => AREA_LIST.includes(a));
+      return parsed.filter((a): a is AreaId => typeof a === 'string');
     }
   } catch {
     // Fallback to all
@@ -126,6 +133,19 @@ function loadStoredSettings(): AlertSettings {
   return DEFAULT_SETTINGS;
 }
 
+const STORAGE_SHIFT_KEY = 'ura_relogio_shift_view_v1';
+const SHIFT_MODES: ShiftViewMode[] = ['atual', '00-08', '08-16', '16-00', '24h'];
+
+function loadShiftMode(): ShiftViewMode {
+  try {
+    const raw = localStorage.getItem(STORAGE_SHIFT_KEY);
+    if (raw && (SHIFT_MODES as string[]).includes(raw)) return raw as ShiftViewMode;
+  } catch {
+    // Ignore storage errors
+  }
+  return 'atual';
+}
+
 const PRE_ALERT_STEPS: PreAlertMinutesOption[] = [5, 10, 15, 20];
 
 export default function App() {
@@ -140,6 +160,8 @@ export default function App() {
   const [editingPoint, setEditingPoint] = useState<CollectionPoint | null>(
     null
   );
+  const [creatingPoint, setCreatingPoint] = useState(false);
+  const [shiftMode, setShiftMode] = useState<ShiftViewMode>(loadShiftMode);
 
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [activeAlert, setActiveAlert] = useState<ActiveAlertState | null>(null);
@@ -232,62 +254,62 @@ export default function App() {
     // Do not override an active simulation
     if (activeAlert?.isSimulation) return;
 
-    const currentSlotKey = buildSlotKey(bahiaTime, 0, bahiaTime.hour);
-    const todayKey = currentSlotKey.slice(0, 10);
+    const todayKey = dateKeyWithOffset(bahiaTime, 0);
 
-    // 1. Check auto-expiration of an active collecting alert
+    // 1. Active collecting alert: expire it, or move on if a newer slot started
     if (activeAlert?.phase === 'collecting') {
       if (nowMs >= activeAlert.expiresAtMs) {
         markSlotConfirmed(activeAlert.slotKey, todayKey);
         setActiveAlert(null);
         stopSpeech();
-      }
-      return;
-    }
-
-    // 2. Collection window: from HH:00:00 until the configured auto-stop
-    // duration. Opening, reloading or waking the tab late in the window
-    // still triggers the alert, unless this slot was already confirmed.
-    const elapsedInHourSeconds = bahiaTime.minute * 60 + bahiaTime.second;
-    if (
-      elapsedInHourSeconds < settings.alertDurationMinutes * 60 &&
-      !confirmedSlotsRef.current.includes(currentSlotKey)
-    ) {
-      const duePoints = getPointsForHour(
-        points,
-        bahiaTime.hour,
-        bahiaTime.weekday,
-        selectedAreas,
-        false
-      );
-
-      if (duePoints.length > 0) {
-        const areas = extractUniqueAreas(duePoints);
-        // Keep the auto-stop tied to the top of the hour, not to when the page opened
-        const msSinceHourStart = elapsedInHourSeconds * 1000;
-        setActiveAlert({
-          phase: 'collecting',
-          isSimulation: false,
-          targetHour: bahiaTime.hour,
-          areas,
-          points: duePoints,
-          startedAtMs: nowMs - msSinceHourStart,
-          expiresAtMs:
-            nowMs -
-            msSinceHourStart +
-            settings.alertDurationMinutes * 60 * 1000,
-          slotKey: currentSlotKey,
-        });
-        playCollectionBeeps(settings.volume, settings.muted);
-        announceCollection(
-          bahiaTime.hour,
-          areas,
-          settings.volume,
-          settings.muted,
-          settings.voiceEnabled
-        );
         return;
       }
+      const newer = findDueSlot(
+        bahiaTime,
+        points,
+        selectedAreas,
+        settings.alertDurationMinutes
+      );
+      if (!newer || newer.slotKey === activeAlert.slotKey) return;
+      // a newer slot started: close the previous one and fall through
+      markSlotConfirmed(activeAlert.slotKey, todayKey);
+      setActiveAlert(null);
+      stopSpeech();
+    }
+
+    // 2. Collection window: from the slot time until the configured auto-stop
+    // duration. Opening, reloading or waking the tab late in the window
+    // still triggers the alert, unless this slot was already confirmed.
+    const due = findDueSlot(
+      bahiaTime,
+      points,
+      selectedAreas,
+      settings.alertDurationMinutes
+    );
+    if (due && !isSlotConfirmed(confirmedSlotsRef.current, due.slotKey)) {
+      const areas = extractUniqueAreas(due.points);
+      // Keep the auto-stop tied to the slot time, not to when the page opened
+      const msSinceSlotStart = due.elapsedSeconds * 1000;
+      setActiveAlert({
+        phase: 'collecting',
+        isSimulation: false,
+        targetTime: due.slotTime,
+        areas,
+        points: due.points,
+        startedAtMs: nowMs - msSinceSlotStart,
+        expiresAtMs:
+          nowMs - msSinceSlotStart + settings.alertDurationMinutes * 60 * 1000,
+        slotKey: due.slotKey,
+      });
+      playCollectionBeeps(settings.volume, settings.muted);
+      announceCollection(
+        due.slotTime,
+        areas,
+        settings.volume,
+        settings.muted,
+        settings.voiceEnabled
+      );
+      return;
     }
 
     // 3. Check Pre-Alert window
@@ -304,7 +326,7 @@ export default function App() {
         setActiveAlert({
           phase: 'pre-alert',
           isSimulation: false,
-          targetHour: nextCollection.targetHour,
+          targetTime: nextCollection.targetTime,
           areas: nextCollection.areas,
           points: nextCollection.points,
           startedAtMs: nowMs,
@@ -373,7 +395,7 @@ export default function App() {
     }
     if (activeAlert && !activeAlert.isSimulation) {
       const t = getBahiaTimeParts(new Date());
-      markSlotConfirmed(activeAlert.slotKey, buildSlotKey(t, 0, t.hour).slice(0, 10));
+      markSlotConfirmed(activeAlert.slotKey, dateKeyWithOffset(t, 0));
     }
     setActiveAlert(null);
     stopSpeech();
@@ -381,7 +403,7 @@ export default function App() {
 
   const triggerSimulatedCollecting = useCallback(
     (
-      targetHour: number,
+      targetTime: string,
       simPoints: CollectionPoint[],
       simAreas: AreaId[]
     ) => {
@@ -393,7 +415,7 @@ export default function App() {
       setActiveAlert({
         phase: 'collecting',
         isSimulation: true,
-        targetHour,
+        targetTime,
         areas: simAreas,
         points: simPoints,
         startedAtMs: now,
@@ -402,7 +424,7 @@ export default function App() {
       });
       playCollectionBeeps(settings.volume, settings.muted);
       announceCollection(
-        targetHour,
+        targetTime,
         simAreas,
         settings.volume,
         settings.muted,
@@ -433,21 +455,22 @@ export default function App() {
 
     // Build sample payload respecting current filter (or fallback to 12h AA-160/AA-170)
     let simPoints = nextCollection?.points ?? [];
-    let simHour = nextCollection?.targetHour ?? 12;
+    let simTime = nextCollection?.targetTime ?? '12:00';
 
     if (simPoints.length === 0) {
       const filteredEnabled = points.filter(
         (p) =>
           p.enabled &&
           !p.isFreeTime &&
+          p.times.length > 0 &&
           isAreaSelected(p.area, selectedAreas)
       );
       if (filteredEnabled.length > 0) {
-        simHour = filteredEnabled[0].hours[0] ?? 12;
-        simPoints = filteredEnabled.filter((p) => p.hours.includes(simHour));
+        simTime = filteredEnabled[0].times[0] ?? '12:00';
+        simPoints = filteredEnabled.filter((p) => p.times.includes(simTime));
       } else {
-        simHour = 12;
-        simPoints = points.filter((p) => p.hours.includes(12)).slice(0, 6);
+        simTime = '12:00';
+        simPoints = points.filter((p) => p.times.includes('12:00')).slice(0, 6);
       }
     }
 
@@ -459,7 +482,7 @@ export default function App() {
     setActiveAlert({
       phase: 'pre-alert',
       isSimulation: true,
-      targetHour: simHour,
+      targetTime: simTime,
       areas: simAreas,
       points: simPoints,
       startedAtMs: now,
@@ -469,7 +492,7 @@ export default function App() {
     playPreAlertBeep(settings.volume, settings.muted);
 
     simTimerRef.current = window.setTimeout(() => {
-      triggerSimulatedCollecting(simHour, simPoints, simAreas);
+      triggerSimulatedCollecting(simTime, simPoints, simAreas);
     }, 3500);
   }, [
     activeAlert?.isSimulation,
@@ -484,7 +507,7 @@ export default function App() {
   const handleAdvanceSimulation = useCallback(() => {
     if (!activeAlert?.isSimulation) return;
     triggerSimulatedCollecting(
-      activeAlert.targetHour,
+      activeAlert.targetTime,
       activeAlert.points,
       activeAlert.areas
     );
@@ -507,7 +530,7 @@ export default function App() {
         return prev.filter((a) => a !== area);
       }
       const next = [...prev, area];
-      if (next.length === AREA_LIST.length) return [];
+      if (next.length === allAreas.length) return [];
       return next;
     });
   };
@@ -519,9 +542,36 @@ export default function App() {
   };
 
   const handleSavePoint = (updated: CollectionPoint) => {
-    setPoints((prev) => prev.map((p) => (p.id === updated.id ? updated : p)));
+    setPoints((prev) =>
+      prev.some((p) => p.id === updated.id)
+        ? prev.map((p) => (p.id === updated.id ? updated : p))
+        : [...prev, updated]
+    );
+    setEditingPoint(null);
+    setCreatingPoint(false);
+  };
+
+  const handleDeletePoint = (id: string) => {
+    setPoints((prev) => prev.filter((p) => p.id !== id));
     setEditingPoint(null);
   };
+
+  const handleShiftModeChange = (mode: ShiftViewMode) => {
+    setShiftMode(mode);
+    try {
+      localStorage.setItem(STORAGE_SHIFT_KEY, mode);
+    } catch {
+      // Ignore storage errors
+    }
+  };
+
+  const allAreas = useMemo(() => {
+    const present = new Set(points.map((p) => p.area));
+    const custom = Array.from(present)
+      .filter((a) => !AREA_LIST.includes(a))
+      .sort();
+    return [...AREA_LIST, ...custom];
+  }, [points]);
 
   const handleUpdateSettings = (partial: Partial<AlertSettings>) => {
     setSettings((prev) => {
@@ -566,12 +616,13 @@ export default function App() {
 
   const agoraSlot = useMemo(() => {
     if (isCollecting && activeAlert && !activeAlert.isSimulation) {
-      return { day: todayKey, hour: activeAlert.targetHour };
+      // slotKey is YYYY-MM-DD-HH:MM (a window can belong to yesterday after midnight)
+      return { day: activeAlert.slotKey.slice(0, 10), time: activeAlert.targetTime };
     }
     if (nextCollection) {
       return {
         day: dateKeyOf(bahiaTime, nextCollection.daysAhead),
-        hour: nextCollection.targetHour,
+        time: nextCollection.targetTime,
       };
     }
     return null;
@@ -599,28 +650,28 @@ export default function App() {
 
   const handleToggleDoneAgora = (point: CollectionPoint) => {
     if (!agoraSlot) return;
-    setDoneEntries(agoraSlot.day, [slotEntryKey(agoraSlot.hour, point.id)], 'toggle');
+    setDoneEntries(agoraSlot.day, [slotEntryKey(agoraSlot.time, point.id)], 'toggle');
   };
 
   const handleMarkAgoraSlot = (done: boolean) => {
     if (!agoraSlot) return;
     setDoneEntries(
       agoraSlot.day,
-      agoraCountable.map((p) => slotEntryKey(agoraSlot.hour, p.id)),
+      agoraCountable.map((p) => slotEntryKey(agoraSlot.time, p.id)),
       done
     );
   };
 
-  const handleToggleDoneTimeline = (hour: number, point: CollectionPoint) => {
-    setDoneEntries(todayKey, [slotEntryKey(hour, point.id)], 'toggle');
+  const handleToggleDoneTimeline = (slotTime: string, point: CollectionPoint) => {
+    setDoneEntries(todayKey, [slotEntryKey(slotTime, point.id)], 'toggle');
   };
 
   const handleMarkTimelineSlot = (
-    hour: number,
+    slotTime: string,
     slotPoints: CollectionPoint[],
     done: boolean
   ) => {
-    setDoneEntries(todayKey, slotPoints.map((p) => slotEntryKey(hour, p.id)), done);
+    setDoneEntries(todayKey, slotPoints.map((p) => slotEntryKey(slotTime, p.id)), done);
   };
 
   const handleToggleDoneFree = (point: CollectionPoint) => {
@@ -639,9 +690,9 @@ export default function App() {
           (p) => !p.isFreeTime && isAreaSelected(p.area, selectedAreas)
         );
       }
-      return getPointsForHour(
+      return getPointsForTime(
         points,
-        nextCollection.targetHour,
+        nextCollection.targetTime,
         nextCollection.targetWeekday,
         selectedAreas,
         true
@@ -653,16 +704,16 @@ export default function App() {
   const agoraCountable = displayedPoints.filter((p) => p.enabled);
   const agoraDoneCount = agoraSlot
     ? agoraCountable.filter(
-        (p) => agoraDone[slotEntryKey(agoraSlot.hour, p.id)] !== undefined
+        (p) => agoraDone[slotEntryKey(agoraSlot.time, p.id)] !== undefined
       ).length
     : 0;
 
   const pointsHeading = useMemo(() => {
     if (isCollecting && activeAlert) {
-      return `Pontos para coletar agora — ${formatHourLabel(activeAlert.targetHour)}`;
+      return `Pontos para coletar agora — ${formatTimeLabel(activeAlert.targetTime)}`;
     }
     if (nextCollection) {
-      return `Pontos da próxima coleta — ${formatHourLabel(nextCollection.targetHour)}`;
+      return `Pontos da próxima coleta — ${formatTimeLabel(nextCollection.targetTime)}`;
     }
     return 'Pontos programados';
   }, [isCollecting, activeAlert, nextCollection]);
@@ -749,6 +800,7 @@ export default function App() {
 
         {/* Area Filter Chips */}
         <AreaFilterBar
+          areas={allAreas}
           selectedAreas={selectedAreas}
           onSelectAll={handleSelectAllAreas}
           onToggleArea={handleToggleArea}
@@ -785,6 +837,17 @@ export default function App() {
             })}
           </nav>
 
+          <div className="flex items-center gap-1.5">
+          {editMode && (
+            <button
+              type="button"
+              onClick={() => setCreatingPoint(true)}
+              className="min-h-[34px] px-2.5 py-1 rounded-md border border-violet-500/60 bg-violet-600/20 text-violet-100 hover:bg-violet-600/35 text-xs font-semibold flex items-center gap-1 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              <span>Novo ponto / coleta</span>
+            </button>
+          )}
           <button
             type="button"
             onClick={() => setEditMode((v) => !v)}
@@ -798,6 +861,7 @@ export default function App() {
             <Pencil className="w-3.5 h-3.5" />
             <span>{editMode ? 'Concluir edição' : 'Editar grade'}</span>
           </button>
+          </div>
         </div>
 
         {/* Main Content View */}
@@ -918,7 +982,7 @@ export default function App() {
                 doneEntries={agoraDone}
                 doneKeyOf={
                   agoraSlot
-                    ? (p: CollectionPoint) => slotEntryKey(agoraSlot.hour, p.id)
+                    ? (p: CollectionPoint) => slotEntryKey(agoraSlot.time, p.id)
                     : undefined
                 }
                 onToggleDone={agoraSlot ? handleToggleDoneAgora : undefined}
@@ -933,8 +997,10 @@ export default function App() {
               time={bahiaTime}
               points={points}
               selectedAreas={selectedAreas}
-              nextHour={nextCollection?.targetHour ?? null}
+              nextTime={nextCollection?.daysAhead === 0 ? nextCollection.targetTime : null}
               editMode={editMode}
+              shiftMode={shiftMode}
+              onShiftModeChange={handleShiftModeChange}
               onToggleEnabled={handleTogglePointEnabled}
               onEditPoint={setEditingPoint}
               doneEntries={doneLog[todayKey] ?? {}}
@@ -970,10 +1036,31 @@ export default function App() {
         />
       )}
 
+      {creatingPoint && (
+        <PointEditorModal
+          isNew
+          point={{
+            id: newPointId(),
+            code: '',
+            oldCode: '',
+            area: selectedAreas[0] ?? 'AA-160',
+            material: '',
+            times: [],
+            isFreeTime: false,
+            enabled: true,
+          }}
+          areas={allAreas}
+          onSave={handleSavePoint}
+          onClose={() => setCreatingPoint(false)}
+        />
+      )}
+
       {editingPoint && (
         <PointEditorModal
           point={editingPoint}
+          areas={allAreas}
           onSave={handleSavePoint}
+          onDelete={handleDeletePoint}
           onClose={() => setEditingPoint(null)}
         />
       )}

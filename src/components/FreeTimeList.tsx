@@ -29,7 +29,7 @@ export function FreeTimeList({
   const noHourPoints = points.filter(
     (p) =>
       !p.isFreeTime &&
-      p.hours.length === 0 &&
+      p.times.length === 0 &&
       isAreaSelected(p.area, selectedAreas) &&
       (editMode || p.enabled)
   );

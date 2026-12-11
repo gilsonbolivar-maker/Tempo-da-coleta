@@ -1,13 +1,14 @@
-import { AREA_LIST } from '../data/defaultSchedule';
 import { AreaId } from '../types/collection';
 
 interface AreaFilterBarProps {
+  areas: AreaId[];
   selectedAreas: AreaId[];
   onSelectAll: () => void;
   onToggleArea: (area: AreaId) => void;
 }
 
 export function AreaFilterBar({
+  areas,
   selectedAreas,
   onSelectAll,
   onToggleArea,
@@ -33,7 +34,7 @@ export function AreaFilterBar({
         Todas
       </button>
 
-      {AREA_LIST.map((area) => {
+      {areas.map((area) => {
         const active = selectedAreas.includes(area);
         return (
           <button
