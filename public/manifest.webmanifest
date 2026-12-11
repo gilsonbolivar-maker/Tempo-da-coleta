@@ -1,0 +1,34 @@
+{
+  "name": "Relógio de Coletas URA",
+  "short_name": "Coletas URA",
+  "description": "Relógio industrial com alertas violeta para horários de coleta na URA",
+  "start_url": "/Tempo-da-coleta/",
+  "scope": "/Tempo-da-coleta/",
+  "id": "/Tempo-da-coleta/",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#09090b",
+  "theme_color": "#7c3aed",
+  "lang": "pt-BR",
+  "dir": "ltr",
+  "icons": [
+    {
+      "src": "/Tempo-da-coleta/icons/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/Tempo-da-coleta/icons/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/Tempo-da-coleta/icons/icon-maskable-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ]
+}

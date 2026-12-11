@@ -1,5 +1,7 @@
 import { useRef } from 'react';
 import { ArrowDownToLine, Pencil } from 'lucide-react';
+import { DoneToggle, SlotDoneActions } from './DoneControls';
+import { slotEntryKey } from '../utils/done';
 import { AreaId, BahiaTimeParts, CollectionPoint } from '../types/collection';
 import {
   extractUniqueAreas,
@@ -16,6 +18,10 @@ interface Timeline24hProps {
   editMode: boolean;
   onToggleEnabled: (id: string) => void;
   onEditPoint: (point: CollectionPoint) => void;
+  /** entryKey -> "HH:MM" marked today (Bahia) */
+  doneEntries?: Record<string, string>;
+  onToggleDone?: (hour: number, point: CollectionPoint) => void;
+  onMarkSlot?: (hour: number, slotPoints: CollectionPoint[], done: boolean) => void;
 }
 
 export function Timeline24h({
@@ -26,6 +32,9 @@ export function Timeline24h({
   editMode,
   onToggleEnabled,
   onEditPoint,
+  doneEntries,
+  onToggleDone,
+  onMarkSlot,
 }: Timeline24hProps) {
   const currentHourRef = useRef<HTMLDivElement | null>(null);
 
@@ -76,6 +85,7 @@ export function Timeline24h({
           });
 
           const areas = extractUniqueAreas(activeTodayPoints);
+          const countable = activeTodayPoints;
 
           return (
             <div
@@ -91,7 +101,7 @@ export function Timeline24h({
             >
               <div className="flex flex-col sm:flex-row sm:items-start gap-2 sm:gap-4">
                 {/* Hour column */}
-                <div className="flex items-center justify-between sm:w-28 shrink-0">
+                <div className="flex flex-wrap items-center justify-between gap-y-1 sm:w-44 sm:shrink-0">
                   <div className="flex items-baseline gap-2">
                     <span
                       className={`font-mono text-sm sm:text-base font-bold tabular-nums ${
@@ -122,6 +132,16 @@ export function Timeline24h({
                     <span className="sm:hidden text-[11px] font-mono text-slate-400">
                       {areas.join(' · ')}
                     </span>
+                  )}
+                  {onMarkSlot && doneEntries && countable.length > 0 && (
+                    <div className="mt-1 w-full sm:w-auto">
+                      <SlotDoneActions
+                        done={countable.filter((p) => doneEntries[slotEntryKey(hour, p.id)] !== undefined).length}
+                        total={countable.length}
+                        onMarkAll={() => onMarkSlot(hour, countable, true)}
+                        onUnmarkAll={() => onMarkSlot(hour, countable, false)}
+                      />
+                    </div>
                   )}
                 </div>
 
@@ -172,8 +192,16 @@ export function Timeline24h({
                               )}
                             </div>
 
-                            {editMode && (
+                            {(editMode || (onToggleDone && point.enabled)) && (
                               <div className="flex items-center gap-1 shrink-0">
+                                {onToggleDone && point.enabled && (
+                                  <DoneToggle
+                                    doneAt={doneEntries?.[slotEntryKey(hour, point.id)]}
+                                    onToggle={() => onToggleDone(hour, point)}
+                                    label={point.code + ' das ' + hour + 'h'}
+                                  />
+                                )}
+                                {editMode && (<>
                                 <button
                                   type="button"
                                   onClick={() => onToggleEnabled(point.id)}
@@ -193,6 +221,7 @@ export function Timeline24h({
                                 >
                                   <Pencil className="w-3 h-3" />
                                 </button>
+                                </>)}
                               </div>
                             )}
                           </div>

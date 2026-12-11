@@ -1,4 +1,6 @@
 import { Pencil } from 'lucide-react';
+import { DoneToggle } from './DoneControls';
+import { freeEntryKey } from '../utils/done';
 import { AREA_LIST } from '../data/defaultSchedule';
 import { AreaId, CollectionPoint } from '../types/collection';
 import { isAreaSelected } from '../utils/time';
@@ -9,6 +11,9 @@ interface FreeTimeListProps {
   editMode: boolean;
   onToggleEnabled: (id: string) => void;
   onEditPoint: (point: CollectionPoint) => void;
+  /** entryKey -> "HH:MM" marked today (Bahia) */
+  doneEntries?: Record<string, string>;
+  onToggleDone?: (point: CollectionPoint) => void;
 }
 
 export function FreeTimeList({
@@ -17,6 +22,8 @@ export function FreeTimeList({
   editMode,
   onToggleEnabled,
   onEditPoint,
+  doneEntries,
+  onToggleDone,
 }: FreeTimeListProps) {
   // Fixed-time points left with no hours stay visible (and editable) here
   const noHourPoints = points.filter(
@@ -166,8 +173,16 @@ export function FreeTimeList({
                     )}
                   </div>
 
-                  {editMode && (
+                  {(editMode || onToggleDone) && (
                     <div className="flex items-center gap-1.5 shrink-0">
+                      {onToggleDone && point.enabled && (
+                        <DoneToggle
+                          doneAt={doneEntries?.[freeEntryKey(point.id)]}
+                          onToggle={() => onToggleDone(point)}
+                          label={point.code}
+                        />
+                      )}
+                      {editMode && (<>
                       <button
                         type="button"
                         onClick={() => onToggleEnabled(point.id)}
@@ -187,6 +202,7 @@ export function FreeTimeList({
                       >
                         <Pencil className="w-3.5 h-3.5" />
                       </button>
+                      </>)}
                     </div>
                   )}
                 </div>

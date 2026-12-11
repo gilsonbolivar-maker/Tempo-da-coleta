@@ -1,12 +1,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Bell,
+  Download,
   Pencil,
   SlidersHorizontal,
   Volume2,
   VolumeX,
 } from 'lucide-react';
 import { AreaFilterBar } from './components/AreaFilterBar';
+import { SlotDoneActions } from './components/DoneControls';
 import { ClockAlertPanel } from './components/ClockAlertPanel';
 import { FreeTimeList } from './components/FreeTimeList';
 import { PointEditorModal } from './components/PointEditorModal';
@@ -42,6 +44,17 @@ import {
   getPointsForHour,
   isAreaSelected,
 } from './utils/time';
+import { usePwaInstall } from './hooks/usePwaInstall';
+import {
+  DoneLog,
+  dateKeyOf,
+  freeEntryKey,
+  loadDoneLog,
+  pruneDoneLog,
+  saveDoneLog,
+  slotEntryKey,
+  timeLabel,
+} from './utils/done';
 
 const STORAGE_POINTS_KEY = 'ura_relogio_points_v1';
 const STORAGE_AREAS_KEY = 'ura_relogio_areas_v1';
@@ -122,6 +135,8 @@ export default function App() {
   const [activeTab, setActiveTab] = useState<ActiveTab>('agora');
   const [editMode, setEditMode] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const { canInstall, install } = usePwaInstall();
+  const [doneLog, setDoneLog] = useState<DoneLog>(loadDoneLog);
   const [editingPoint, setEditingPoint] = useState<CollectionPoint | null>(
     null
   );
@@ -536,6 +551,82 @@ export default function App() {
 
   const isCollecting = activeAlert?.phase === 'collecting';
 
+  // Coletas realizadas (marcadas pelo operador), guardadas por data da Bahia
+  const todayKey = dateKeyOf(bahiaTime);
+  useEffect(() => {
+    setDoneLog((prev) => {
+      const pruned = pruneDoneLog(prev, todayKey);
+      return Object.keys(pruned).length === Object.keys(prev).length ? prev : pruned;
+    });
+  }, [todayKey]);
+
+  useEffect(() => {
+    saveDoneLog(doneLog);
+  }, [doneLog]);
+
+  const agoraSlot = useMemo(() => {
+    if (isCollecting && activeAlert && !activeAlert.isSimulation) {
+      return { day: todayKey, hour: activeAlert.targetHour };
+    }
+    if (nextCollection) {
+      return {
+        day: dateKeyOf(bahiaTime, nextCollection.daysAhead),
+        hour: nextCollection.targetHour,
+      };
+    }
+    return null;
+  }, [isCollecting, activeAlert, nextCollection, bahiaTime, todayKey]);
+
+  const agoraDone = agoraSlot ? doneLog[agoraSlot.day] ?? {} : {};
+  const setDoneEntries = (
+    day: string,
+    keys: string[],
+    done: boolean | 'toggle'
+  ) => {
+    if (keys.length === 0) return;
+    const stamp = timeLabel(getBahiaTimeParts(new Date()));
+    setDoneLog((prev) => {
+      const pruned = pruneDoneLog(prev, dateKeyOf(getBahiaTimeParts(new Date())));
+      const dayEntries = { ...(pruned[day] ?? {}) };
+      for (const key of keys) {
+        const makeDone = done === 'toggle' ? dayEntries[key] === undefined : done;
+        if (makeDone) dayEntries[key] = stamp;
+        else delete dayEntries[key];
+      }
+      return { ...pruned, [day]: dayEntries };
+    });
+  };
+
+  const handleToggleDoneAgora = (point: CollectionPoint) => {
+    if (!agoraSlot) return;
+    setDoneEntries(agoraSlot.day, [slotEntryKey(agoraSlot.hour, point.id)], 'toggle');
+  };
+
+  const handleMarkAgoraSlot = (done: boolean) => {
+    if (!agoraSlot) return;
+    setDoneEntries(
+      agoraSlot.day,
+      agoraCountable.map((p) => slotEntryKey(agoraSlot.hour, p.id)),
+      done
+    );
+  };
+
+  const handleToggleDoneTimeline = (hour: number, point: CollectionPoint) => {
+    setDoneEntries(todayKey, [slotEntryKey(hour, point.id)], 'toggle');
+  };
+
+  const handleMarkTimelineSlot = (
+    hour: number,
+    slotPoints: CollectionPoint[],
+    done: boolean
+  ) => {
+    setDoneEntries(todayKey, slotPoints.map((p) => slotEntryKey(hour, p.id)), done);
+  };
+
+  const handleToggleDoneFree = (point: CollectionPoint) => {
+    setDoneEntries(todayKey, [freeEntryKey(point.id)], 'toggle');
+  };
+
   // Points to display in the "Agora" view
   const displayedPoints = useMemo(() => {
     if (isCollecting && activeAlert) {
@@ -558,6 +649,13 @@ export default function App() {
     }
     return nextCollection?.points ?? [];
   }, [isCollecting, activeAlert, editMode, nextCollection, points, selectedAreas]);
+
+  const agoraCountable = displayedPoints.filter((p) => p.enabled);
+  const agoraDoneCount = agoraSlot
+    ? agoraCountable.filter(
+        (p) => agoraDone[slotEntryKey(agoraSlot.hour, p.id)] !== undefined
+      ).length
+    : 0;
 
   const pointsHeading = useMemo(() => {
     if (isCollecting && activeAlert) {
@@ -585,6 +683,18 @@ export default function App() {
           </div>
 
           <div className="flex items-center gap-1.5 shrink-0">
+            {canInstall && (
+              <button
+                type="button"
+                onClick={install}
+                aria-label="Instalar o aplicativo"
+                title="Instalar o aplicativo"
+                className="min-h-[36px] px-2.5 py-1.5 rounded-md border border-violet-500/60 bg-violet-600/20 text-violet-200 hover:bg-violet-600/35 text-xs font-semibold flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <Download className="w-3.5 h-3.5 shrink-0" />
+                <span>Instalar</span>
+              </button>
+            )}
             <button
               type="button"
               onClick={() => handleUpdateSettings({ muted: !settings.muted })}
@@ -783,6 +893,14 @@ export default function App() {
                 >
                   {pointsHeading}
                 </h2>
+                {agoraSlot && (
+                  <SlotDoneActions
+                    done={agoraDoneCount}
+                    total={agoraCountable.length}
+                    onMarkAll={() => handleMarkAgoraSlot(true)}
+                    onUnmarkAll={() => handleMarkAgoraSlot(false)}
+                  />
+                )}
                 <span className="font-mono text-xs text-slate-400 tabular-nums">
                   {displayedPoints.filter((p) => p.enabled).length}{' '}
                   {displayedPoints.filter((p) => p.enabled).length === 1
@@ -797,6 +915,13 @@ export default function App() {
                 isAlertActive={isCollecting}
                 onToggleEnabled={handleTogglePointEnabled}
                 onEditPoint={setEditingPoint}
+                doneEntries={agoraDone}
+                doneKeyOf={
+                  agoraSlot
+                    ? (p: CollectionPoint) => slotEntryKey(agoraSlot.hour, p.id)
+                    : undefined
+                }
+                onToggleDone={agoraSlot ? handleToggleDoneAgora : undefined}
               />
             </div>
           </main>
@@ -812,6 +937,9 @@ export default function App() {
               editMode={editMode}
               onToggleEnabled={handleTogglePointEnabled}
               onEditPoint={setEditingPoint}
+              doneEntries={doneLog[todayKey] ?? {}}
+              onToggleDone={handleToggleDoneTimeline}
+              onMarkSlot={handleMarkTimelineSlot}
             />
           </main>
         )}
@@ -824,6 +952,8 @@ export default function App() {
               editMode={editMode}
               onToggleEnabled={handleTogglePointEnabled}
               onEditPoint={setEditingPoint}
+              doneEntries={doneLog[todayKey] ?? {}}
+              onToggleDone={handleToggleDoneFree}
             />
           </main>
         )}

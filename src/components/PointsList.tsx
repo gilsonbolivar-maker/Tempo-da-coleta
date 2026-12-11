@@ -1,4 +1,5 @@
 import { Pencil } from 'lucide-react';
+import { DoneToggle } from './DoneControls';
 import { CollectionPoint } from '../types/collection';
 import { formatWeekdaysLabel } from '../utils/time';
 
@@ -9,6 +10,10 @@ interface PointsListProps {
   onToggleEnabled?: (id: string) => void;
   onEditPoint?: (point: CollectionPoint) => void;
   emptyMessage?: string;
+  /** entryKey -> "HH:MM" of collections marked done for the displayed slot */
+  doneEntries?: Record<string, string>;
+  doneKeyOf?: (point: CollectionPoint) => string;
+  onToggleDone?: (point: CollectionPoint) => void;
 }
 
 export function PointsList({
@@ -18,6 +23,9 @@ export function PointsList({
   onToggleEnabled,
   onEditPoint,
   emptyMessage = 'Nenhum ponto programado para este filtro.',
+  doneEntries,
+  doneKeyOf,
+  onToggleDone,
 }: PointsListProps) {
   if (points.length === 0) {
     return (
@@ -82,8 +90,16 @@ export function PointsList({
                 )}
               </div>
 
-              {editMode && (
+              {(editMode || (onToggleDone && doneKeyOf)) && (
                 <div className="flex items-center gap-1.5 shrink-0">
+                  {onToggleDone && doneKeyOf && point.enabled && (
+                    <DoneToggle
+                      doneAt={doneEntries?.[doneKeyOf(point)]}
+                      onToggle={() => onToggleDone(point)}
+                      label={point.code}
+                    />
+                  )}
+                  {editMode && (<>
                   {onToggleEnabled && (
                     <button
                       type="button"
@@ -109,6 +125,7 @@ export function PointsList({
                       <Pencil className="w-3.5 h-3.5" />
                     </button>
                   )}
+                  </>)}
                 </div>
               )}
             </div>
