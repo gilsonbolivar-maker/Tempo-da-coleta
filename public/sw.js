@@ -1,5 +1,5 @@
 /* Service worker do Relógio de Coletas URA (GitHub Pages: /Tempo-da-coleta/) */
-const VERSION = 'v3';
+const VERSION = 'v4';
 const CACHE = 'ura-relogio-' + VERSION;
 const SCOPE_URL = new URL(self.registration.scope);
 const rel = (p) => new URL(p, SCOPE_URL).href;

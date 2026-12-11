@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Bell,
   Download,
+  ExternalLink,
   Plus,
   Pencil,
   SlidersHorizontal,
@@ -734,7 +735,18 @@ export default function App() {
             </h1>
           </div>
 
-          <div className="flex items-center gap-1.5 shrink-0">
+          <div className="flex flex-wrap items-center gap-1.5 min-w-0 max-w-full">
+            <a
+              href="https://gilsonbolivar-maker.github.io/Letreiro-da-coleta/"
+              target="_blank"
+              rel="noopener noreferrer"
+              aria-label="Abrir o Letreiro de Coletas em nova janela"
+              title="Abrir o Letreiro de Coletas em nova janela"
+              className="min-h-[36px] px-2.5 py-1.5 rounded-md border border-yellow-400/70 bg-yellow-400/10 text-yellow-300 hover:bg-yellow-400/20 hover:border-yellow-400 text-xs font-semibold flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <ExternalLink className="w-3.5 h-3.5 shrink-0" />
+              <span>Letreiro</span>
+            </a>
             {canInstall && (
               <button
                 type="button"
