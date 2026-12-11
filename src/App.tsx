@@ -1,0 +1,799 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Bell,
+  Pencil,
+  SlidersHorizontal,
+  Volume2,
+  VolumeX,
+} from 'lucide-react';
+import { AreaFilterBar } from './components/AreaFilterBar';
+import { ClockAlertPanel } from './components/ClockAlertPanel';
+import { FreeTimeList } from './components/FreeTimeList';
+import { PointEditorModal } from './components/PointEditorModal';
+import { PointsList } from './components/PointsList';
+import { SettingsModal } from './components/SettingsModal';
+import { Timeline24h } from './components/Timeline24h';
+import {
+  AREA_LIST,
+  DEFAULT_POINTS,
+  DEFAULT_SETTINGS,
+} from './data/defaultSchedule';
+import {
+  ActiveAlertState,
+  ActiveTab,
+  AlertSettings,
+  AreaId,
+  CollectionPoint,
+  PreAlertMinutesOption,
+} from './types/collection';
+import {
+  announceCollection,
+  playCollectionBeeps,
+  playPreAlertBeep,
+  stopSpeech,
+  unlockAudio,
+} from './utils/audio';
+import {
+  buildSlotKey,
+  extractUniqueAreas,
+  findNextCollection,
+  formatHourLabel,
+  getBahiaTimeParts,
+  getPointsForHour,
+  isAreaSelected,
+} from './utils/time';
+
+const STORAGE_POINTS_KEY = 'ura_relogio_points_v1';
+const STORAGE_AREAS_KEY = 'ura_relogio_areas_v1';
+const STORAGE_SETTINGS_KEY = 'ura_relogio_settings_v1';
+
+function loadStoredPoints(): CollectionPoint[] {
+  try {
+    const raw = localStorage.getItem(STORAGE_POINTS_KEY);
+    if (!raw) return DEFAULT_POINTS;
+    const parsed = JSON.parse(raw);
+    if (Array.isArray(parsed) && parsed.length > 0) {
+      return parsed;
+    }
+  } catch {
+    // Fallback to default
+  }
+  return DEFAULT_POINTS;
+}
+
+function loadStoredAreas(): AreaId[] {
+  try {
+    const raw = localStorage.getItem(STORAGE_AREAS_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (Array.isArray(parsed)) {
+      return parsed.filter((a): a is AreaId => AREA_LIST.includes(a));
+    }
+  } catch {
+    // Fallback to all
+  }
+  return [];
+}
+
+function loadStoredSettings(): AlertSettings {
+  try {
+    const raw = localStorage.getItem(STORAGE_SETTINGS_KEY);
+    if (!raw) return DEFAULT_SETTINGS;
+    const parsed = JSON.parse(raw);
+    if (parsed && typeof parsed === 'object') {
+      return { ...DEFAULT_SETTINGS, ...parsed };
+    }
+  } catch {
+    // Fallback to default
+  }
+  return DEFAULT_SETTINGS;
+}
+
+const PRE_ALERT_STEPS: PreAlertMinutesOption[] = [5, 10, 15, 20];
+
+export default function App() {
+  const [points, setPoints] = useState<CollectionPoint[]>(loadStoredPoints);
+  const [selectedAreas, setSelectedAreas] = useState<AreaId[]>(loadStoredAreas);
+  const [settings, setSettings] = useState<AlertSettings>(loadStoredSettings);
+  const [activeTab, setActiveTab] = useState<ActiveTab>('agora');
+  const [editMode, setEditMode] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [editingPoint, setEditingPoint] = useState<CollectionPoint | null>(
+    null
+  );
+
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  const [activeAlert, setActiveAlert] = useState<ActiveAlertState | null>(null);
+
+  const lastPreAlertSlotRef = useRef<string | null>(null);
+  const confirmedSlotRef = useRef<string | null>(null);
+  const simTimerRef = useRef<number | null>(null);
+  const repeatBeepTimerRef = useRef<number | null>(null);
+
+  // Persist changes to localStorage
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_POINTS_KEY, JSON.stringify(points));
+    } catch {
+      // Ignore quota errors
+    }
+  }, [points]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_AREAS_KEY, JSON.stringify(selectedAreas));
+    } catch {
+      // Ignore quota errors
+    }
+  }, [selectedAreas]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_SETTINGS_KEY, JSON.stringify(settings));
+    } catch {
+      // Ignore quota errors
+    }
+  }, [settings]);
+
+  // Unlock Web Audio on first user interaction
+  useEffect(() => {
+    const handleUnlock = () => unlockAudio();
+    window.addEventListener('pointerdown', handleUnlock, { passive: true });
+    window.addEventListener('keydown', handleUnlock, { passive: true });
+    return () => {
+      window.removeEventListener('pointerdown', handleUnlock);
+      window.removeEventListener('keydown', handleUnlock);
+    };
+  }, []);
+
+  // High-precision 500ms tick to ensure exact :00 second capture in America/Bahia
+  useEffect(() => {
+    const id = window.setInterval(() => {
+      setNowMs(Date.now());
+    }, 500);
+    return () => window.clearInterval(id);
+  }, []);
+
+  const bahiaTime = useMemo(() => getBahiaTimeParts(new Date(nowMs)), [nowMs]);
+
+  const nextCollection = useMemo(
+    () => findNextCollection(bahiaTime, points, selectedAreas),
+    [bahiaTime, points, selectedAreas]
+  );
+
+  // Clear simulation timer on unmount
+  useEffect(() => {
+    return () => {
+      if (simTimerRef.current !== null) {
+        window.clearTimeout(simTimerRef.current);
+      }
+      if (repeatBeepTimerRef.current !== null) {
+        window.clearInterval(repeatBeepTimerRef.current);
+      }
+      stopSpeech();
+    };
+  }, []);
+
+  // Main real-time alert trigger engine
+  useEffect(() => {
+    // Do not override an active simulation
+    if (activeAlert?.isSimulation) return;
+
+    const currentSlotKey = buildSlotKey(bahiaTime, 0, bahiaTime.hour);
+
+    // 1. Check auto-expiration of an active collecting alert
+    if (activeAlert?.phase === 'collecting') {
+      if (nowMs >= activeAlert.expiresAtMs) {
+        confirmedSlotRef.current = activeAlert.slotKey;
+        setActiveAlert(null);
+        stopSpeech();
+      }
+      return;
+    }
+
+    // 2. Check exact hour trigger (minute === 0, within first 5s, not yet confirmed)
+    if (
+      bahiaTime.minute === 0 &&
+      bahiaTime.second <= 5 &&
+      confirmedSlotRef.current !== currentSlotKey
+    ) {
+      const duePoints = getPointsForHour(
+        points,
+        bahiaTime.hour,
+        bahiaTime.weekday,
+        selectedAreas,
+        false
+      );
+
+      if (duePoints.length > 0) {
+        const areas = extractUniqueAreas(duePoints);
+        setActiveAlert({
+          phase: 'collecting',
+          isSimulation: false,
+          targetHour: bahiaTime.hour,
+          areas,
+          points: duePoints,
+          startedAtMs: nowMs,
+          expiresAtMs: nowMs + settings.alertDurationMinutes * 60 * 1000,
+          slotKey: currentSlotKey,
+        });
+        playCollectionBeeps(settings.volume, settings.muted);
+        announceCollection(
+          bahiaTime.hour,
+          areas,
+          settings.volume,
+          settings.muted,
+          settings.voiceEnabled
+        );
+        return;
+      }
+    }
+
+    // 3. Check Pre-Alert window
+    if (
+      nextCollection &&
+      nextCollection.remainingSeconds > 0 &&
+      nextCollection.remainingSeconds <= settings.preAlertMinutes * 60
+    ) {
+      if (
+        !activeAlert ||
+        activeAlert.phase !== 'pre-alert' ||
+        activeAlert.slotKey !== nextCollection.slotKey
+      ) {
+        setActiveAlert({
+          phase: 'pre-alert',
+          isSimulation: false,
+          targetHour: nextCollection.targetHour,
+          areas: nextCollection.areas,
+          points: nextCollection.points,
+          startedAtMs: nowMs,
+          expiresAtMs: 0,
+          slotKey: nextCollection.slotKey,
+        });
+      }
+
+      if (lastPreAlertSlotRef.current !== nextCollection.slotKey) {
+        lastPreAlertSlotRef.current = nextCollection.slotKey;
+        playPreAlertBeep(settings.volume, settings.muted);
+      }
+    } else if (activeAlert?.phase === 'pre-alert') {
+      setActiveAlert(null);
+    }
+  }, [
+    bahiaTime,
+    nowMs,
+    points,
+    selectedAreas,
+    nextCollection,
+    activeAlert,
+    settings.alertDurationMinutes,
+    settings.preAlertMinutes,
+    settings.volume,
+    settings.muted,
+    settings.voiceEnabled,
+  ]);
+
+  // Repeat 3 firm beeps every 30s while in collecting alert if enabled
+  useEffect(() => {
+    if (repeatBeepTimerRef.current !== null) {
+      window.clearInterval(repeatBeepTimerRef.current);
+      repeatBeepTimerRef.current = null;
+    }
+
+    if (
+      activeAlert?.phase === 'collecting' &&
+      settings.repeatBeepUntilConfirm &&
+      !settings.muted
+    ) {
+      repeatBeepTimerRef.current = window.setInterval(() => {
+        playCollectionBeeps(settings.volume, settings.muted);
+      }, 30000);
+    }
+
+    return () => {
+      if (repeatBeepTimerRef.current !== null) {
+        window.clearInterval(repeatBeepTimerRef.current);
+        repeatBeepTimerRef.current = null;
+      }
+    };
+  }, [
+    activeAlert?.phase,
+    activeAlert?.slotKey,
+    settings.repeatBeepUntilConfirm,
+    settings.volume,
+    settings.muted,
+  ]);
+
+  const handleConfirmCollection = useCallback(() => {
+    if (simTimerRef.current !== null) {
+      window.clearTimeout(simTimerRef.current);
+      simTimerRef.current = null;
+    }
+    if (activeAlert && !activeAlert.isSimulation) {
+      confirmedSlotRef.current = activeAlert.slotKey;
+    }
+    setActiveAlert(null);
+    stopSpeech();
+  }, [activeAlert]);
+
+  const triggerSimulatedCollecting = useCallback(
+    (
+      targetHour: number,
+      simPoints: CollectionPoint[],
+      simAreas: AreaId[]
+    ) => {
+      if (simTimerRef.current !== null) {
+        window.clearTimeout(simTimerRef.current);
+        simTimerRef.current = null;
+      }
+      const now = Date.now();
+      setActiveAlert({
+        phase: 'collecting',
+        isSimulation: true,
+        targetHour,
+        areas: simAreas,
+        points: simPoints,
+        startedAtMs: now,
+        expiresAtMs: now + settings.alertDurationMinutes * 60 * 1000,
+        slotKey: `sim-${now}`,
+      });
+      playCollectionBeeps(settings.volume, settings.muted);
+      announceCollection(
+        targetHour,
+        simAreas,
+        settings.volume,
+        settings.muted,
+        settings.voiceEnabled
+      );
+    },
+    [
+      settings.alertDurationMinutes,
+      settings.volume,
+      settings.muted,
+      settings.voiceEnabled,
+    ]
+  );
+
+  const handleTestAlert = useCallback(() => {
+    unlockAudio();
+    if (simTimerRef.current !== null) {
+      window.clearTimeout(simTimerRef.current);
+      simTimerRef.current = null;
+    }
+    stopSpeech();
+
+    // If already in simulation, cancel it cleanly
+    if (activeAlert?.isSimulation) {
+      setActiveAlert(null);
+      return;
+    }
+
+    // Build sample payload respecting current filter (or fallback to 12h AA-160/AA-170)
+    let simPoints = nextCollection?.points ?? [];
+    let simHour = nextCollection?.targetHour ?? 12;
+
+    if (simPoints.length === 0) {
+      const filteredEnabled = points.filter(
+        (p) =>
+          p.enabled &&
+          !p.isFreeTime &&
+          isAreaSelected(p.area, selectedAreas)
+      );
+      if (filteredEnabled.length > 0) {
+        simHour = filteredEnabled[0].hours[0] ?? 12;
+        simPoints = filteredEnabled.filter((p) => p.hours.includes(simHour));
+      } else {
+        simHour = 12;
+        simPoints = points.filter((p) => p.hours.includes(12)).slice(0, 6);
+      }
+    }
+
+    const simAreas = extractUniqueAreas(simPoints);
+    const now = Date.now();
+
+    // Phase 1: Soft violet pre-alert + 1 soft beep, then auto-escalate in 3.5s
+    setActiveTab('agora');
+    setActiveAlert({
+      phase: 'pre-alert',
+      isSimulation: true,
+      targetHour: simHour,
+      areas: simAreas,
+      points: simPoints,
+      startedAtMs: now,
+      expiresAtMs: 0,
+      slotKey: `sim-pre-${now}`,
+    });
+    playPreAlertBeep(settings.volume, settings.muted);
+
+    simTimerRef.current = window.setTimeout(() => {
+      triggerSimulatedCollecting(simHour, simPoints, simAreas);
+    }, 3500);
+  }, [
+    activeAlert?.isSimulation,
+    nextCollection,
+    points,
+    selectedAreas,
+    settings.volume,
+    settings.muted,
+    triggerSimulatedCollecting,
+  ]);
+
+  const handleAdvanceSimulation = useCallback(() => {
+    if (!activeAlert?.isSimulation) return;
+    triggerSimulatedCollecting(
+      activeAlert.targetHour,
+      activeAlert.points,
+      activeAlert.areas
+    );
+  }, [activeAlert, triggerSimulatedCollecting]);
+
+  const handleCancelSimulation = useCallback(() => {
+    if (simTimerRef.current !== null) {
+      window.clearTimeout(simTimerRef.current);
+      simTimerRef.current = null;
+    }
+    setActiveAlert(null);
+    stopSpeech();
+  }, []);
+
+  const handleSelectAllAreas = () => setSelectedAreas([]);
+
+  const handleToggleArea = (area: AreaId) => {
+    setSelectedAreas((prev) => {
+      if (prev.includes(area)) {
+        return prev.filter((a) => a !== area);
+      }
+      const next = [...prev, area];
+      if (next.length === AREA_LIST.length) return [];
+      return next;
+    });
+  };
+
+  const handleTogglePointEnabled = (id: string) => {
+    setPoints((prev) =>
+      prev.map((p) => (p.id === id ? { ...p, enabled: !p.enabled } : p))
+    );
+  };
+
+  const handleSavePoint = (updated: CollectionPoint) => {
+    setPoints((prev) => prev.map((p) => (p.id === updated.id ? updated : p)));
+    setEditingPoint(null);
+  };
+
+  const handleUpdateSettings = (partial: Partial<AlertSettings>) => {
+    setSettings((prev) => {
+      const next = { ...prev, ...partial };
+      if (next.muted) {
+        stopSpeech();
+      }
+      return next;
+    });
+  };
+
+  const handleRestoreDefaults = () => {
+    setPoints(DEFAULT_POINTS);
+    setSelectedAreas([]);
+    setSettings(DEFAULT_SETTINGS);
+    setEditMode(false);
+    confirmedSlotRef.current = null;
+    lastPreAlertSlotRef.current = null;
+    setActiveAlert(null);
+    stopSpeech();
+  };
+
+  const isCollecting = activeAlert?.phase === 'collecting';
+
+  // Points to display in the "Agora" view
+  const displayedPoints = useMemo(() => {
+    if (isCollecting && activeAlert) {
+      return activeAlert.points;
+    }
+    if (editMode) {
+      // In edit mode on "Agora" tab, show next collection points plus any disabled points for that hour
+      if (!nextCollection) {
+        return points.filter(
+          (p) => !p.isFreeTime && isAreaSelected(p.area, selectedAreas)
+        );
+      }
+      return getPointsForHour(
+        points,
+        nextCollection.targetHour,
+        nextCollection.targetWeekday,
+        selectedAreas,
+        true
+      );
+    }
+    return nextCollection?.points ?? [];
+  }, [isCollecting, activeAlert, editMode, nextCollection, points, selectedAreas]);
+
+  const pointsHeading = useMemo(() => {
+    if (isCollecting && activeAlert) {
+      return `Pontos para coletar agora — ${formatHourLabel(activeAlert.targetHour)}`;
+    }
+    if (nextCollection) {
+      return `Pontos da próxima coleta — ${formatHourLabel(nextCollection.targetHour)}`;
+    }
+    return 'Pontos programados';
+  }, [isCollecting, activeAlert, nextCollection]);
+
+  return (
+    <div
+      className={`min-h-screen transition-colors ${
+        isCollecting ? 'animate-ura-flash-bg' : 'bg-[#0B0E14]'
+      } text-slate-100`}
+    >
+      <div className="max-w-6xl mx-auto px-3 py-3 sm:px-5 sm:py-4 space-y-3 sm:space-y-4">
+        {/* Top Industrial Control Bar */}
+        <header className="flex flex-wrap items-center justify-between gap-2 pb-2.5 border-b border-slate-800/80">
+          <div className="min-w-0">
+            <h1 className="text-base sm:text-lg font-bold tracking-tight text-white whitespace-nowrap truncate">
+              Relógio de Coletas URA
+            </h1>
+          </div>
+
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => handleUpdateSettings({ muted: !settings.muted })}
+              aria-pressed={settings.muted}
+              aria-label={settings.muted ? 'Ativar som' : 'Silenciar som'}
+              title={settings.muted ? 'Ativar som' : 'Silenciar som'}
+              className={`min-h-[36px] px-2.5 py-1.5 rounded-md border text-xs font-medium flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                settings.muted
+                  ? 'border-rose-500/50 bg-rose-950/40 text-rose-200'
+                  : 'border-slate-700 bg-[#121722] text-slate-200 hover:border-slate-500'
+              }`}
+            >
+              {settings.muted ? (
+                <VolumeX className="w-3.5 h-3.5 shrink-0" />
+              ) : (
+                <Volume2 className="w-3.5 h-3.5 text-violet-400 shrink-0" />
+              )}
+              <span className="hidden sm:inline">
+                {settings.muted ? 'Mudo' : 'Som'}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={handleTestAlert}
+              className={`min-h-[36px] px-2.5 py-1.5 rounded-md border text-xs font-semibold flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                activeAlert?.isSimulation
+                  ? 'border-violet-300 bg-violet-600 text-white'
+                  : 'border-violet-500/60 bg-violet-600/20 text-violet-200 hover:bg-violet-600/35'
+              }`}
+            >
+              <Bell className="w-3.5 h-3.5 shrink-0" />
+              <span>
+                {activeAlert?.isSimulation ? 'Parar teste' : 'Testar alerta'}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setSettingsOpen(true)}
+              aria-label="Configurações e edição"
+              title="Configurações e edição"
+              className="min-h-[36px] min-w-[36px] px-2 py-1.5 rounded-md border border-slate-700 bg-[#121722] text-slate-300 hover:border-slate-500 hover:text-white flex items-center justify-center gap-1.5 transition-colors shrink-0 cursor-pointer"
+            >
+              <SlidersHorizontal className="w-3.5 h-3.5" />
+              <span className="hidden md:inline text-xs font-medium">
+                Ajustes
+              </span>
+            </button>
+          </div>
+        </header>
+
+        {/* Area Filter Chips */}
+        <AreaFilterBar
+          selectedAreas={selectedAreas}
+          onSelectAll={handleSelectAllAreas}
+          onToggleArea={handleToggleArea}
+        />
+
+        {/* Navigation Tabs + Quick Edit Toggle */}
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <nav
+            className="flex items-center gap-1 p-1 rounded-lg bg-[#11151E] border border-slate-800"
+            aria-label="Visualizações do relógio"
+          >
+            {(
+              [
+                { id: 'agora', label: 'Agora' },
+                { id: 'grade24h', label: 'Grade 24h' },
+                { id: 'horario-livre', label: 'Horário livre' },
+              ] as const
+            ).map((tab) => {
+              const active = activeTab === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => setActiveTab(tab.id)}
+                  className={`min-h-[34px] px-2.5 sm:px-3.5 py-1 rounded-md text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                    active
+                      ? 'bg-violet-600 text-white'
+                      : 'text-slate-400 hover:text-slate-100'
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              );
+            })}
+          </nav>
+
+          <button
+            type="button"
+            onClick={() => setEditMode((v) => !v)}
+            aria-pressed={editMode}
+            className={`min-h-[34px] px-2.5 py-1 rounded-md border text-xs font-medium flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              editMode
+                ? 'border-violet-400 bg-violet-600/25 text-violet-100'
+                : 'border-slate-800 bg-[#11151E] text-slate-300 hover:border-slate-600'
+            }`}
+          >
+            <Pencil className="w-3.5 h-3.5" />
+            <span>{editMode ? 'Concluir edição' : 'Editar grade'}</span>
+          </button>
+        </div>
+
+        {/* Main Content View */}
+        {activeTab === 'agora' && (
+          <main className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
+            {/* Left / Primary Column: Clock + Alert Panel + Compact Audio/Pre-Alert Controls */}
+            <div className="lg:col-span-5 space-y-3">
+              <ClockAlertPanel
+                time={bahiaTime}
+                nextCollection={nextCollection}
+                activeAlert={activeAlert}
+                preAlertMinutes={settings.preAlertMinutes}
+                nowMs={nowMs}
+                onConfirmCollection={handleConfirmCollection}
+                onAdvanceSimulationToCollect={handleAdvanceSimulation}
+                onCancelSimulation={handleCancelSimulation}
+              />
+
+              {/* Compact Operator Quick Controls */}
+              <div className="rounded-xl border border-slate-800 bg-[#11151E] p-3 space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-xs font-medium text-slate-400">
+                    Pré-aviso
+                  </span>
+                  <div className="flex items-center gap-1">
+                    {PRE_ALERT_STEPS.map((min) => (
+                      <button
+                        key={min}
+                        type="button"
+                        onClick={() =>
+                          handleUpdateSettings({ preAlertMinutes: min })
+                        }
+                        className={`min-h-[28px] px-2 rounded border font-mono text-[11px] font-semibold transition-colors cursor-pointer ${
+                          settings.preAlertMinutes === min
+                            ? 'bg-violet-600 border-violet-500 text-white'
+                            : 'bg-[#0B0E14] border-slate-800 text-slate-400 hover:text-slate-200'
+                        }`}
+                      >
+                        {min}m
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="flex items-center justify-between gap-3 pt-2 border-t border-slate-800/80">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      handleUpdateSettings({
+                        voiceEnabled: !settings.voiceEnabled,
+                      })
+                    }
+                    aria-pressed={settings.voiceEnabled}
+                    className={`min-h-[30px] px-2.5 py-1 rounded border text-[11px] font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                      settings.voiceEnabled
+                        ? 'border-violet-500/60 bg-violet-600/20 text-violet-200'
+                        : 'border-slate-800 bg-[#0B0E14] text-slate-400'
+                    }`}
+                  >
+                    Voz pt-BR: {settings.voiceEnabled ? 'Ligada' : 'Desligada'}
+                  </button>
+
+                  <div className="flex items-center gap-2 flex-1 max-w-[170px]">
+                    <Volume2 className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                    <input
+                      type="range"
+                      min={0}
+                      max={100}
+                      step={5}
+                      value={settings.muted ? 0 : Math.round(settings.volume * 100)}
+                      onChange={(e) => {
+                        const val = Number(e.target.value);
+                        handleUpdateSettings({
+                          volume: val / 100,
+                          muted: val === 0,
+                        });
+                      }}
+                      aria-label="Volume"
+                      className="w-full accent-violet-500 cursor-pointer"
+                    />
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            {/* Right / Secondary Column: Upcoming / Active Sample Points */}
+            <div className="lg:col-span-7 space-y-2.5">
+              <div className="flex flex-wrap items-baseline justify-between gap-2">
+                <h2
+                  className={`text-sm font-semibold ${
+                    isCollecting ? 'text-violet-100' : 'text-slate-200'
+                  }`}
+                >
+                  {pointsHeading}
+                </h2>
+                <span className="font-mono text-xs text-slate-400 tabular-nums">
+                  {displayedPoints.filter((p) => p.enabled).length}{' '}
+                  {displayedPoints.filter((p) => p.enabled).length === 1
+                    ? 'ponto'
+                    : 'pontos'}
+                </span>
+              </div>
+
+              <PointsList
+                points={displayedPoints}
+                editMode={editMode}
+                isAlertActive={isCollecting}
+                onToggleEnabled={handleTogglePointEnabled}
+                onEditPoint={setEditingPoint}
+              />
+            </div>
+          </main>
+        )}
+
+        {activeTab === 'grade24h' && (
+          <main>
+            <Timeline24h
+              time={bahiaTime}
+              points={points}
+              selectedAreas={selectedAreas}
+              nextHour={nextCollection?.targetHour ?? null}
+              editMode={editMode}
+              onToggleEnabled={handleTogglePointEnabled}
+              onEditPoint={setEditingPoint}
+            />
+          </main>
+        )}
+
+        {activeTab === 'horario-livre' && (
+          <main>
+            <FreeTimeList
+              points={points}
+              selectedAreas={selectedAreas}
+              editMode={editMode}
+              onToggleEnabled={handleTogglePointEnabled}
+              onEditPoint={setEditingPoint}
+            />
+          </main>
+        )}
+      </div>
+
+      {settingsOpen && (
+        <SettingsModal
+          settings={settings}
+          editMode={editMode}
+          onUpdateSettings={handleUpdateSettings}
+          onToggleEditMode={() => setEditMode((v) => !v)}
+          onRestoreDefaults={handleRestoreDefaults}
+          onClose={() => setSettingsOpen(false)}
+        />
+      )}
+
+      {editingPoint && (
+        <PointEditorModal
+          point={editingPoint}
+          onSave={handleSavePoint}
+          onClose={() => setEditingPoint(null)}
+        />
+      )}
+    </div>
+  );
+}

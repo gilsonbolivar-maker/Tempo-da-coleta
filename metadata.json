@@ -1,0 +1,6 @@
+{
+  "name": "Relógio de Coletas URA",
+  "description": "Painel de controle industrial em tempo real (America/Bahia, UTC-3) com contagem regressiva, alertas visuais em violeta, bipes sintetizados e anúncio por voz para coletas de amostras da URA.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
