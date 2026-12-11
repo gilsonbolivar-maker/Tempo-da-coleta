@@ -12,6 +12,7 @@ import { AreaFilterBar } from './components/AreaFilterBar';
 import { SlotDoneActions } from './components/DoneControls';
 import { ClockAlertPanel } from './components/ClockAlertPanel';
 import { FreeTimeList } from './components/FreeTimeList';
+import { InfoTab } from './components/InfoTab';
 import { PointEditorModal } from './components/PointEditorModal';
 import { PointsList } from './components/PointsList';
 import { SettingsModal } from './components/SettingsModal';
@@ -815,8 +816,9 @@ export default function App() {
             {(
               [
                 { id: 'agora', label: 'Agora' },
-                { id: 'grade24h', label: 'Grade 24h' },
-                { id: 'horario-livre', label: 'Horário livre' },
+                { id: 'grade24h', label: 'Grade' },
+                { id: 'horario-livre', label: 'Livre' },
+                { id: 'info', label: 'Info' },
               ] as const
             ).map((tab) => {
               const active = activeTab === tab.id;
@@ -825,7 +827,7 @@ export default function App() {
                   key={tab.id}
                   type="button"
                   onClick={() => setActiveTab(tab.id)}
-                  className={`min-h-[34px] px-2.5 sm:px-3.5 py-1 rounded-md text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  className={`min-h-[34px] px-2 sm:px-3.5 py-1 rounded-md text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                     active
                       ? 'bg-violet-600 text-white'
                       : 'text-slate-400 hover:text-slate-100'
@@ -1021,6 +1023,12 @@ export default function App() {
               doneEntries={doneLog[todayKey] ?? {}}
               onToggleDone={handleToggleDoneFree}
             />
+          </main>
+        )}
+
+        {activeTab === 'info' && (
+          <main>
+            <InfoTab points={points} selectedAreas={selectedAreas} />
           </main>
         )}
       </div>

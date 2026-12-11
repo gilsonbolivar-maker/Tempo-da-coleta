@@ -31,7 +31,7 @@ export interface AlertSettings {
   repeatBeepUntilConfirm: boolean;
 }
 
-export type ActiveTab = 'agora' | 'grade24h' | 'horario-livre';
+export type ActiveTab = 'agora' | 'grade24h' | 'horario-livre' | 'info';
 
 export type AlertPhase = 'normal' | 'pre-alert' | 'collecting';
 
